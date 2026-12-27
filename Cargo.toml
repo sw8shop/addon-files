@@ -1,0 +1,22 @@
+[package]
+name = "sw8-addon-files"
+# Its own version, the same as in package/sw8shop-addon.toml.
+version = "0.1.16"
+edition = "2024"
+license-file = "LICENSE"
+publish = false
+
+[[bin]]
+name = "sw8shop-files"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+sw8-platform = { git = "https://github.com/sw8shop/sw8shop.git", tag = "contract-18", features = ["folder"] }
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+# A repository of its own, also where it is a submodule of sw8shop.
+[workspace]
