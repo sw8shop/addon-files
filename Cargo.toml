@@ -1,7 +1,7 @@
 [package]
 name = "sw8-addon-files"
 # Its own version, the same as in package/sw8shop-addon.toml.
-version = "0.1.16"
+version = "0.1.17"
 edition = "2024"
 license-file = "LICENSE"
 publish = false

@@ -35,6 +35,7 @@ fn main() {
     let out = request.and_then(|request| match action.as_deref() {
         Some("part") => part(&request["input"]).and_then(|(path, offset)| read_part(root, path, offset)),
         Some("search") => path(&request["input"]).and_then(|query| search(root, &query)),
+        Some("tree") => path(&request["input"]).and_then(|folder| tree(root, &folder)),
         Some("find") => path(&request["input"])
             .and_then(|name| find(root, &name))
             .map(|path| json!({ "path": path }).to_string()),
@@ -151,6 +152,10 @@ const SEARCH_LINE: usize = 160;
 /// Folders that a search skips in a project that is no git repository, besides hidden ones. They hold so many
 /// files that they would use up the budget of the search.
 const SKIPPED: [&str; 2] = ["node_modules", "target"];
+/// The answer of an action is at most 1 MiB, and a path can be long: so a listing for a download stops at this
+/// many files, and at this depth of folders, and says so.
+const TREE_FILES: usize = 3000;
+const TREE_DEPTH: usize = 32;
 
 struct Hit {
     path: String,
@@ -266,6 +271,30 @@ fn walk(root: &Path) -> Vec<String> {
 }
 
 /// The folder and the name of a path from the project folder. The folder is empty at the top.
+/// The plain files under `folder` with their sizes, for a download. Links and special files are left out.
+fn tree(root: &Path, folder: &str) -> Result<String, String> {
+    let mut files = vec![];
+    let mut stopped = None;
+    let mut folders = VecDeque::from([(folder.to_owned(), 0)]);
+    while let Some((dir, depth)) = folders.pop_front() {
+        let Some(opened) = open_folder(root, &dir) else { continue };
+        let Ok(entries) = opened.entries() else { continue };
+        for (name, info) in entries {
+            let path = if dir.is_empty() { name } else { format!("{dir}/{name}") };
+            match info.kind {
+                Kind::Folder if depth < TREE_DEPTH => folders.push_back((path, depth + 1)),
+                Kind::Folder => stopped = Some("depth"),
+                Kind::File if files.len() < TREE_FILES => {
+                    files.push(json!({ "path": path, "size": info.size }))
+                }
+                Kind::File => stopped = Some("files"),
+                _ => {}
+            }
+        }
+    }
+    Ok(json!({ "files": files, "stopped": stopped }).to_string())
+}
+
 fn split_path(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }

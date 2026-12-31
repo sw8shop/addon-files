@@ -1,6 +1,6 @@
 // The File browser: a folder tree on the left, a preview of the chosen file on the right.
 // It only reads. The client binds what mount() gets to the project and addon that opened this panel.
-function mount(root, { runAction, renderMarkdown, partUrl, reveal, edit, picture, browse }) {
+function mount(root, { runAction, renderMarkdown, partUrl, reveal, edit, picture, browse, download }) {
   const icon = (shape) =>
     `<svg width=18 height=18 viewBox="0 0 18 18" fill=none stroke=currentColor stroke-width=1.6>${shape}</svg>`;
   const toggle = `<button class=toggle>${icon('<rect x=1.8 y=2.8 width=14.4 height=12.4 rx=2.5 /><path d="M6.6 2.8v12.4" />')}</button>`;
@@ -38,6 +38,7 @@ function mount(root, { runAction, renderMarkdown, partUrl, reveal, edit, picture
     li button:hover { background: var(--hover); } li button[aria-current=true] { background: var(--tab); }
     li button.menu-for { outline: 2px solid var(--edge); outline-offset: -2px; }
     .twisty { flex: none; width: 12px; text-align: center; opacity: .6; }
+    .counting { flex: none; margin-left: auto; }
     [aria-expanded=true] > .twisty { transform: rotate(90deg); }
     .name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
     small, .note { color: var(--muted); } .note { padding: 8px; }
@@ -71,6 +72,14 @@ function mount(root, { runAction, renderMarkdown, partUrl, reveal, edit, picture
     .picture audio { width: min(100%, 480px); margin: auto; }
     .pdf { flex: 1; display: flex; min-height: 0; }
     .pdf iframe { flex: 1; min-width: 0; border: 0; }
+    .view { flex: none; display: flex; border: 1px solid var(--edge); border-radius: var(--r-small); overflow: hidden; }
+    .view[hidden] { display: none; }
+    .view button { height: 30px; padding: 0 10px; color: var(--muted); }
+    .view button[aria-pressed=true] { background: var(--tab); color: var(--text); }
+    @media (pointer: coarse) { .view button { height: 44px; } }
+    .html { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+    .html > .note { flex: none; }
+    .html iframe { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
     .picture, .pdf { position: relative; } .picture > .note, .pdf > .note { position: absolute; inset: 0 auto auto 0; }
     .pop { position: fixed; min-width: 180px; padding: 6px; border: 1px solid var(--edge); border-radius: var(--r-tile); background: var(--field); color: var(--text); }
     .files .pop button { display: flex; align-items: center; width: 100%; min-height: 32px; padding: 5px 10px; border-radius: var(--r-control); }
@@ -106,9 +115,11 @@ function mount(root, { runAction, renderMarkdown, partUrl, reveal, edit, picture
       <button class="way back" aria-label=Back hidden>${icon('<path d="M11 4 6 9l5 5" />')}</button>
       <button class="way forward" aria-label=Forward hidden>${icon('<path d="m7 4 5 5-5 5" />')}</button>
       <div class=label></div>
+      <div class=view hidden><button data-view=preview aria-pressed=true>Preview</button><button data-view=source aria-pressed=false>Source</button></div>
     </div><div class=note>Choose a file to preview it.</div></section>
     <div class=pop hidden></div>
   </div>`;
+  const modes = root.querySelector(".view");
   const [files, tree, refresh, preview, fileBar, back, forward, label, menu] =
     [".files", ".tree", ".refresh", ".preview", ".preview .bar", ".back", ".forward", ".label", ".pop"].map((s) => root.querySelector(s));
 
@@ -166,6 +177,7 @@ function mount(root, { runAction, renderMarkdown, partUrl, reveal, edit, picture
   const expanded = new Set();
   let chosen = null;
   let shownFile = 0;
+  let current = null, htmlSource = false;
 
   const load = (ul, path, depth) => (ul.loaded = fill(ul, path, depth));
   // Only the answer to the latest call for a list shows.
@@ -304,6 +316,40 @@ function mount(root, { runAction, renderMarkdown, partUrl, reveal, edit, picture
 
   const find = (name) => runAction("find", name).then((out) => JSON.parse(out).path);
 
+  // The window asks, names the computer, and saves the files: the panel names what to save and gives no place.
+  async function downloadPath(path) {
+    say();
+    const name = nameOf(path);
+    let files;
+    try {
+      const file = await open(path);
+      if (file.kind === "file") {
+        files = [{ input: { path }, path: name, size: file.size }];
+      } else if (file.kind === "folder") {
+        const row = [...tree.querySelectorAll("button[data-path]")].find((button) => button.dataset.path === path);
+        const counting = element("small", "Counting…", "counting");
+        row?.append(counting);
+        let listed;
+        try {
+          listed = JSON.parse(await runAction("tree", path));
+        } finally {
+          counting.remove();
+        }
+        if (listed.stopped) return say("This folder is too large to download in one go.");
+        files = listed.files.map(({ path: at, size }) => ({
+          input: { path: at },
+          path: `${name}/${at.slice(path.length + 1)}`,
+          size,
+        }));
+      } else {
+        return say("Only a file or a folder can be downloaded.");
+      }
+      download({ name, files });
+    } catch (error) {
+      say(error.message);
+    }
+  }
+
   // A link of a Markdown file, or with `here` a file that another addon hands over: it shows in the
   // preview also when it is a picture.
   async function follow({ url, path, name, part, bad }, here) {
@@ -369,11 +415,24 @@ function mount(root, { runAction, renderMarkdown, partUrl, reveal, edit, picture
     if (mine !== shownFile) return;
     const details = [file.size === undefined ? null : size(file.size), `modified ${new Date(file.modified * 1000).toLocaleString()}`];
     label.append(element("small", details.filter(Boolean).join(" · ")));
-    const text = file.content?.replace(/\n$/, "");
+    current = { path, file, text: file.content?.replace(/\n$/, ""), top, part, line, snippet };
+    htmlSource = Boolean(line);
+    drawBody(current);
+  }
+
+  // The body of the file shown: a viewer by its kind, else the note of the file.
+  function drawBody({ path, file, text, top, part, line, snippet }) {
+    const html = text !== undefined && /\.html?$/i.test(path);
+    modes.hidden = !html;
+    for (const button of modes.children) {
+      button.setAttribute("aria-pressed", String((button.dataset.view === "source") === htmlSource));
+    }
     const type = typeOf(path);
     let body;
     if (type && file.kind === "file" && file.size) {
       body = media(path, type, file.size);
+    } else if (html && !htmlSource) {
+      body = htmlPreview(path, text);
     } else if (text && /\.(md|markdown)$/i.test(path)) {
       body = element("div", undefined, "markdown");
       body.append(renderMarkdown(text, { path, image, link: follow }));
@@ -395,6 +454,98 @@ function mount(root, { runAction, renderMarkdown, partUrl, reveal, edit, picture
     if (part && body.className === "markdown") goToPart(body, path, part);
     else if (line) markHit(body, line, snippet);
     else if (top) hold(body, () => (body.scrollTop = top));
+  }
+
+  for (const button of modes.children) {
+    button.onclick = () => {
+      htmlSource = button.dataset.view === "source";
+      drawBody({ ...current, top: 0, part: undefined, line: undefined });
+    };
+  }
+
+  // An HTML file is untrusted. Its frame has no origin of its own, and no script runs in it: the panel
+  // policy blocks every network load and every script. Only the project's pictures and stylesheets come in.
+  function htmlPreview(path, text) {
+    const body = element("div", "Loading…", "note");
+    htmlPage(path, text).then(({ html, scripts }) => {
+      const frame = element("iframe");
+      frame.title = path;
+      frame.setAttribute("sandbox", "");
+      frame.srcdoc = html;
+      const notes = scripts ? [element("div", "This page has scripts. They do not run.", "note")] : [];
+      body.className = "html";
+      body.replaceChildren(...notes, frame);
+    });
+    return body;
+  }
+
+  async function htmlPage(path, text) {
+    const page = new DOMParser().parseFromString(text, "text/html");
+    const folder = dirOf(path);
+    const scripts = page.querySelector("script") !== null;
+    for (const style of page.querySelectorAll("style")) style.textContent = cssOf(folder, style.textContent);
+    for (const link of page.querySelectorAll('link[rel~="stylesheet" i]')) {
+      const style = page.createElement("style");
+      link.replaceWith(style);
+      const at = inProject(folder, link.getAttribute("href"));
+      if (!at) continue;
+      const sheet = await open(at).catch(() => null);
+      style.textContent = cssOf(dirOf(at), sheet?.content ?? "");
+    }
+    for (const img of page.querySelectorAll("img[src]")) {
+      const at = inProject(folder, img.getAttribute("src"));
+      const type = at && typeOf(at);
+      if (type?.startsWith("image/")) img.setAttribute("src", partUrl("part", { path: at }, type));
+      else img.removeAttribute("src");
+    }
+    page.querySelectorAll("script, base, iframe, frame, frameset, object, embed, video, audio, source, track, picture, portal, template, meta[http-equiv]")
+      .forEach((element) => element.remove());
+    for (const element of page.querySelectorAll("*")) {
+      for (const { name } of [...element.attributes]) {
+        const attr = name.toLowerCase();
+        if (attr.startsWith("on") || (LINK_ATTRS.has(attr) && !(attr === "src" && element.localName === "img"))) {
+          element.removeAttribute(name);
+        }
+      }
+      if (element.hasAttribute("style")) element.setAttribute("style", cssOf(folder, element.getAttribute("style")));
+    }
+    return { html: `<!doctype html>\n${page.documentElement.outerHTML}`, scripts };
+  }
+
+  // The attributes that name another file or a network address. None of them is followed.
+  const LINK_ATTRS = new Set(["href", "xlink:href", "src", "srcset", "action", "formaction", "poster", "data", "background", "ping", "codebase", "lowsrc", "dynsrc"]);
+
+  const dirOf = (path) => path.slice(0, path.lastIndexOf("/") + 1);
+
+  // The project path that a reference names from a file of `folder`. Null when it leaves the project, names
+  // a scheme or an absolute path, or is only a fragment.
+  function inProject(folder, ref) {
+    if (!ref || /\\|^[a-z][a-z\d+.-]*:|^\//i.test(ref)) return null;
+    let clean;
+    try {
+      clean = decodeURIComponent(ref.split(/[?#]/)[0]);
+    } catch {
+      return null;
+    }
+    const names = [];
+    for (const part of (folder + clean).split("/")) {
+      if (part === "" || part === ".") continue;
+      if (part !== "..") names.push(part);
+      else if (names.length) names.pop();
+      else return null;
+    }
+    return names.length ? names.join("/") : null;
+  }
+
+  // A stylesheet keeps no @import, a network load. Each url() names a picture of the project, or nothing.
+  function cssOf(folder, css) {
+    return css
+      .replace(/@import\b[^;]*;?/gi, "")
+      .replace(/url\(\s*(["']?)([^"')]*)\1\s*\)/gi, (_, _quote, ref) => {
+        const at = inProject(folder, ref);
+        const type = at && typeOf(at);
+        return type?.startsWith("image/") ? `url("${partUrl("part", { path: at }, type)}")` : "none";
+      });
   }
 
   // An older window has no viewer.
@@ -468,6 +619,8 @@ function mount(root, { runAction, renderMarkdown, partUrl, reveal, edit, picture
   };
   if (reveal) offer(reveal.title, reveal);
   if (edit) offer(edit.title, (path) => edit(path).then(() => say(), (error) => say(`VS Code did not open: ${error.message}`)));
+  // Only a window that can save offers it. The window asks before anything is written.
+  if (download) offer("Download", (path) => (path ? downloadPath(path) : say("Choose a file or a folder to download.")));
   if (menu.hasChildNodes()) {
     tree.addEventListener("contextmenu", (event) => {
       const row = event.target.closest("button[data-path]");

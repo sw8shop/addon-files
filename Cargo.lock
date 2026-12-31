@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "sw8-addon-files"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "serde_json",
  "sw8-platform",

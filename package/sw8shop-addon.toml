@@ -1,7 +1,7 @@
 manifest_version = 15
 id = "files"
 name = "Files"
-version = "0.1.16"
+version = "0.1.17"
 description = "Lets the user browse the project's folders and preview its files"
 
 [[actions]]
@@ -26,6 +26,15 @@ id = "search"
 title = "Search the names and the text of the project's files"
 command = ["bin/sw8shop-files", "search"]
 # The panel runs it. A search reads the project, which can take longer than the 10 s of the other actions.
+guide = false
+slow = true
+off = true
+
+[[actions]]
+id = "tree"
+title = "List the plain files under a folder of the project, with their sizes"
+command = ["bin/sw8shop-files", "tree"]
+# The panel runs it for a download of a folder. A long folder can take longer than the 10 s of the other actions.
 guide = false
 slow = true
 off = true
